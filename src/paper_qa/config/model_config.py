@@ -5,16 +5,12 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 
-from paper_qa.config.settings import (
-    DEFAULT_CHAT_MODEL,
-    ENV_FILE,
-)
 
-load_dotenv(ENV_FILE)
 
+# Importing settings also loads the .env file.
+from paper_qa.config.settings import DEFAULT_CHAT_MODEL
 
 def get_app_model_name() -> str:
     """Return the provider-prefixed model used for generation."""

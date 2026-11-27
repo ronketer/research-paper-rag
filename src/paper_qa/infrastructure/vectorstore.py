@@ -7,6 +7,7 @@ from langchain_huggingface import HuggingFaceEmbeddings
 from paper_qa.config.settings import (
     CHROMA_PERSIST_DIR,
     EMBEDDING_MODEL,
+    MODEL_CACHE_DIR
 )
 from paper_qa.ingestion.models import Chunk
 
@@ -21,7 +22,8 @@ def get_embedding_model() -> HuggingFaceEmbeddings:
 
     if _embedding_model is None:
         _embedding_model = HuggingFaceEmbeddings(
-            model_name=EMBEDDING_MODEL
+            model_name=EMBEDDING_MODEL,
+            cache_folder=MODEL_CACHE_DIR,
         )
 
     return _embedding_model

@@ -1,0 +1,15 @@
+*
+
+!pyproject.toml
+!uv.lock
+!README.md  # in pyproject.toml reference to README.md is made, so it should be included in the docker image
+!src/
+!papers/
+
+
+
+**/__pycache__
+**/*.py[oc]
+**/.env
+**/.env.*
+**/*.local.md
