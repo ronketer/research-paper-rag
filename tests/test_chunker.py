@@ -1,6 +1,5 @@
 """Tests for src/chunker.py"""
 
-import pytest
 
 from paper_qa.ingestion.chunker import (
     Chunk,

@@ -1,6 +1,5 @@
 """Tests for src/router.py"""
 
-import pytest
 
 from paper_qa.routing.router import (
     _extract_mentioned_papers,

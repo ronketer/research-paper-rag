@@ -58,7 +58,7 @@ def test_all_pages_share_same_title(sample_pdf):
 
 def test_load_pdf_nonexistent_file_raises():
     """Passing a path that doesn't exist should raise an error."""
-    with pytest.raises(Exception):
+    with pytest.raises(RuntimeError):
         load_pdf("this_file_does_not_exist.pdf")
 
 
@@ -98,6 +98,6 @@ def test_load_multiple_all_papers(papers_dir):
     result = load_multiple_pdfs(pdfs)
 
     assert len(result) == len(pdfs)
-    for title, pages in result.items():
+    for pages in result.values():
         assert isinstance(pages, list)
         assert len(pages) > 0

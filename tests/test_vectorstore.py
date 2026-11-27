@@ -1,6 +1,5 @@
 """Tests for src/vectorstore.py (using pytest-mock)"""
 
-import pytest
 from langchain_core.documents import Document
 
 from paper_qa.infrastructure.vectorstore import (

@@ -7,7 +7,7 @@ from langchain_huggingface import HuggingFaceEmbeddings
 from paper_qa.config.settings import (
     CHROMA_PERSIST_DIR,
     EMBEDDING_MODEL,
-    MODEL_CACHE_DIR
+    MODEL_CACHE_DIR,
 )
 from paper_qa.ingestion.models import Chunk
 

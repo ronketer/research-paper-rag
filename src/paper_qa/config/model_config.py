@@ -7,10 +7,9 @@ from typing import Any
 
 from langchain.chat_models import init_chat_model
 
-
-
 # Importing settings also loads the .env file.
 from paper_qa.config.settings import DEFAULT_CHAT_MODEL
+
 
 def get_app_model_name() -> str:
     """Return the provider-prefixed model used for generation."""
