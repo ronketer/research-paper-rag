@@ -1,5 +1,7 @@
 # Research Paper RAG
 
+[![CI](https://github.com/ronketer/research-paper-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/ronketer/research-paper-rag/actions/workflows/ci.yml)
+
 A local-first **Retrieval-Augmented Generation (RAG)** application for asking questions across academic PDFs, comparing papers, and returning answers grounded in retrieved evidence with page-level citations.
 
 The project is designed as a production-style modular Python application rather than a notebook demo: it includes an installable `src/` package, dependency-injected application services, persistent vector storage, deterministic routing, reproducible retrieval evaluation, and automated tests.
@@ -11,7 +13,9 @@ The project is designed as a production-style modular Python application rather 
 - **Modular application architecture** with a composition root and dependency-injected `RAGService`
 - **Two chunking strategies** evaluated under the same controlled benchmark
 - **Deterministic 30-question retrieval benchmark** requiring no API key or LLM judge
-- **67 automated tests** across UI, application, ingestion, routing, retrieval, generation, and persistence
+- **Read-only HTTP API** (FastAPI) with `POST /query` behind a shared-secret header and a dependency-free `GET /health`
+- **Containerized:** CPU-only image with the index and embedding model baked in, run by Docker Compose, built in CI on every push
+- **84 automated tests** across API, UI, application, ingestion, routing, retrieval, generation, and persistence
 - **Local-first by default** with Ollama, while supporting hosted LangChain chat-model providers through configuration
 
 > **Measured result:** the naive chunking baseline achieved **0.299 source-page F1@K**, compared with **0.260** for the current section-aware implementation. The project keeps the weaker experiment instead of hiding it because the benchmark provides evidence for the next retrieval iteration.
@@ -41,7 +45,9 @@ The project uses a **modular monolith**. The UI does not directly orchestrate lo
 
 ```mermaid
 flowchart TD
-    UI["Gradio UI<br/>app.py"]
+    CLIENT["HTTP client<br/>curl / frontend"]
+    API["FastAPI<br/>paper_qa/api.py<br/>X-API-Key auth"]
+    UI["Gradio UI (local dev)<br/>app.py"]
     BOOT["Composition Root<br/>paper_qa/bootstrap.py"]
     APP["Application Service<br/>RAGService"]
 
@@ -51,6 +57,8 @@ flowchart TD
     RET["Retrieval Policy<br/>question/comparison retrieval"]
     STORE["Infrastructure<br/>ChromaDB + embeddings"]
 
+    CLIENT --> API
+    API --> BOOT
     UI --> BOOT
     BOOT --> APP
 
@@ -66,6 +74,27 @@ flowchart TD
 
     GEN --> RET
     RET --> STORE
+    GEN --> LLM["Hosted LLM<br/>OpenAI via langchain-openai"]
+```
+
+### Deployment
+
+```mermaid
+flowchart LR
+    DEV["git push"] --> CI["GitHub Actions<br/>ruff, pytest, docker build"]
+    subgraph EC2["AWS EC2 instance"]
+        subgraph C["Docker Compose: api service"]
+            UV["uvicorn, 1 worker<br/>:8000"]
+            IDX[("Chroma index<br/>baked into image")]
+            EMB["MiniLM embeddings<br/>baked into image"]
+        end
+        ENV[".env (chmod 600)<br/>API keys"]
+    end
+    USER["Client"] -->|"POST /query + X-API-Key"| UV
+    ENV -.->|env_file| UV
+    UV --> IDX
+    UV --> EMB
+    UV -->|HTTPS| OPENAI["OpenAI API"]
 ```
 
 ### Why this structure?
@@ -209,9 +238,13 @@ See [`eval/results.md`](eval/results.md) for the committed benchmark output and 
 | Vector store | ChromaDB |
 | LLM orchestration | LangChain / LCEL |
 | Default model runtime | Ollama |
-| UI | Gradio Blocks |
+| HTTP API | FastAPI + uvicorn |
+| UI (local) | Gradio Blocks |
+| Container | Docker (multi-stage, CPU-only torch), Docker Compose |
+| CI | GitHub Actions |
+| Lint | Ruff |
 | Package management | uv |
-| Testing | pytest + pytest-mock |
+| Testing | pytest + pytest-mock + FastAPI TestClient |
 
 ---
 
@@ -219,14 +252,19 @@ See [`eval/results.md`](eval/results.md) for the committed benchmark output and 
 
 ```text
 research-paper-rag/
-├── app.py
+├── app.py                 # local Gradio demo
+├── Dockerfile             # API image
+├── compose.yaml
+├── .github/workflows/ci.yml
 ├── pyproject.toml
 ├── README.md
 │
 ├── src/
 │   └── paper_qa/
 │       ├── __init__.py
+│       ├── api.py         # FastAPI app
 │       ├── bootstrap.py
+│       ├── ingest.py      # builds the Chroma index
 │       │
 │       ├── application/
 │       │   └── rag_service.py
@@ -264,9 +302,11 @@ research-paper-rag/
 │   └── realm_guu_2020.pdf
 │
 └── tests/
+    ├── test_api.py
     ├── test_app.py
     ├── test_chains.py
     ├── test_chunker.py
+    ├── test_ingest.py
     ├── test_loader.py
     ├── test_rag_service.py
     ├── test_retrieval.py
@@ -382,25 +422,110 @@ The UI intentionally does not expose a model picker. Model choice is deployment 
 
 ---
 
+## HTTP API
+
+The API is read-only: it answers questions over the papers indexed at build time.
+
+| Route | Auth | Purpose |
+|---|---|---|
+| `GET /health` | none | Liveness. Never touches Chroma or the models. |
+| `POST /query` | `X-API-Key` header | Single-paper Q&A, two-paper comparison, or automatic routing. |
+
+Configuration (environment variables):
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `PAPER_QA_API_KEY` | yes | Shared secret for `/query`. The API refuses to start without it. |
+| `OPENAI_API_KEY` | yes, for answers | Read by `langchain-openai`. |
+| `PAPER_QA_MODEL` | no | `provider:model`. The image defaults to `openai:gpt-4.1-mini`. |
+| `PAPER_QA_CHROMA_DIR` | no | Chroma directory. The image uses `/app/data/chroma_db`. |
+| `PAPER_QA_MODEL_CACHE_DIR` | no | Embedding model cache. The image uses `/app/data/models`. |
+
+Run it locally without Docker (builds the index first):
+
+```bash
+uv run python -m paper_qa.ingest --papers-dir papers --chunker naive --reset
+PAPER_QA_API_KEY=dev uv run uvicorn paper_qa.api:app --port 8000
+```
+
+Example request:
+
+```bash
+curl -s http://localhost:8000/query \
+  -H "X-API-Key: $PAPER_QA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"question": "Why are in-batch negatives efficient for training DPR?", "papers": []}'
+```
+
+`papers` takes zero titles (automatic routing), one (single-paper Q&A) or two (comparison). The response contains `answer`, `sources` (paper, page, section, text) and `source_heading`. Errors: `401` bad key, `422` invalid input, `502` model or retrieval failure (details are logged server-side only).
+
+Interactive docs are served at `/docs`.
+
+---
+
+## Run with Docker Compose
+
+The image bakes in the naive-chunker index over `papers/` and the embedding model, installs CPU-only torch, excludes Gradio, runs as a non-root user, and has a `HEALTHCHECK`.
+
+```bash
+cp .env.example .env     # set PAPER_QA_API_KEY, OPENAI_API_KEY, PAPER_QA_MODEL=openai:...
+docker compose up -d --build
+docker compose ps        # STATUS should become "(healthy)"
+curl http://localhost:8000/health
+```
+
+Measured locally: image about 2.7 GB, about 470 MiB RAM after warm-up, ready in under 10 seconds.
+
+---
+
+## Deploying to AWS EC2
+
+Notes for a single small instance. These steps are documented, not automated.
+
+1. **Instance:** 2 GB RAM or more (for example `t3.small`), 20 GB or more of disk, a recent Amazon Linux or Ubuntu image.
+2. **Security group:** allow SSH (22) from your IP only, and the API port (8000, or 80/443 behind a reverse proxy).
+3. **Swap:** add 1 to 2 GB of swap so a memory spike during build or warm-up doesn't trigger the OOM killer.
+4. **Docker:** install Docker Engine and the Compose plugin.
+5. **Code and secrets:** clone the repo, create `.env` next to `compose.yaml` with `chmod 600 .env`. Never commit it or bake it into the image.
+6. **Run:** `docker compose up -d --build`, then `curl localhost:8000/health`.
+   Building on a 2 GB instance is slow. An alternative is to build locally and copy the image with `docker save research-paper-rag-api:latest | ssh <host> docker load`, then `docker compose up -d --no-build`.
+7. **Updates:** `git pull && docker compose up -d --build`.
+
+Each `/query` calls a paid model, so keep the API key secret and consider rate limiting before sharing the URL publicly.
+
+---
+
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull request:
+
+1. `uv sync --locked`, `ruff check .` and `pytest` (no secrets; all LLM calls are mocked and the Hugging Face Hub is forced offline).
+2. `docker compose config` and a `docker build` of the API image (no push).
+
+---
+
 ## Tests
 
 Run:
 
 ```bash
-uv run pytest tests/ -v
+uv run ruff check .
+uv run pytest -q
 ```
 
 Current suite:
 
 ```text
-67 passed
+84 passed
 ```
 
 Coverage is split by architectural responsibility:
 
 | Test module | Responsibility |
 |---|---|
+| `test_api.py` | HTTP API: auth, validation, error handling, health |
 | `test_app.py` | Gradio presentation handlers |
+| `test_ingest.py` | index build script |
 | `test_rag_service.py` | application orchestration and dependency injection |
 | `test_loader.py` | PDF extraction |
 | `test_chunker.py` | chunking and section detection |
