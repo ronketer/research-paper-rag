@@ -52,7 +52,7 @@ def warm_up() -> None:
     get_vectorstore()
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
     """Validate startup configuration and initialize models/storage once.
 
     FastAPI runs this context manager before accepting requests. If startup
