@@ -1,0 +1,92 @@
+# A workflow is an automated set of jobs that GitHub Actions can run for this repository.
+# The filename (ci.yml) is just a label; files in .github/workflows are discovered automatically.
+name: CI
+
+# "on" lists the GitHub events that start this workflow.
+on:
+  # Run the workflow when commits are pushed to a branch.
+  push:
+  # Also run it for pull requests, so changes can be checked before merging.
+  pull_request:
+
+# Limit the token GitHub gives this workflow to read-only repository contents.
+# This follows the principle of least privilege: the jobs below do not need to write to the repo.
+permissions:
+  contents: read
+
+# A workflow contains one or more jobs. Jobs run in parallel by default,
+# unless a job uses "needs" to wait for another one.
+jobs:
+  # Job IDs are keys used by GitHub Actions; this ID is referenced by docker-build below.
+  lint-and-test:
+    # "runs-on" selects the virtual machine image for this job.
+    runs-on: ubuntu-latest
+    # Environment variables here are available to every step in this job.
+    env:
+      # Tell Hugging Face libraries not to download files from the internet during tests.
+      # Tests mock every model and LLM call; these make sure nothing reaches out.
+      HF_HUB_OFFLINE: "1"
+      # Disable Gradio usage analytics in the CI environment.
+      GRADIO_ANALYTICS_ENABLED: "False"
+      # Disable anonymized telemetry in the CI environment.
+      ANONYMIZED_TELEMETRY: "False"
+    # Steps run in order on the virtual machine allocated to this job.
+    steps:
+      # "uses" runs an existing action; checkout downloads this repository's code onto the machine.
+      - uses: actions/checkout@v4
+
+      # Install the uv tool, used below to manage Python dependencies and run commands.
+      - uses: astral-sh/setup-uv@v6
+        # "with" supplies configuration inputs to the action above.
+        with:
+          # Pin the uv version so CI uses a predictable tool version.
+          version: "0.13.9"
+          # Reuse cached uv data between runs to speed up dependency setup.
+          enable-cache: true
+
+      # Python 3.13 comes from .python-version. --locked fails if uv.lock is stale.
+      # "name" gives this step a readable label in the Actions run; "run" executes a shell command.
+      - name: Install dependencies
+        # Install the project's locked dependencies; fail rather than changing an out-of-date lockfile.
+        run: uv sync --locked
+
+      # Run Ruff, the project's Python linter, against the repository.
+      - name: Lint
+        run: uv run ruff check .
+
+      # Run the test suite quietly; "uv run" uses the project's managed environment.
+      - name: Test
+        run: uv run pytest -q
+
+  # This separate job validates and builds the project's Docker image.
+  docker-build:
+    # "needs" makes this job wait for lint-and-test to succeed.
+    # If linting or tests fail, this build job is skipped.
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    steps:
+      # Each job gets its own fresh machine, so check out the repository again.
+      - uses: actions/checkout@v4
+
+      # Parse and validate the Docker Compose configuration without starting containers.
+      - name: Validate compose.yaml
+        run: docker compose config --quiet
+
+      # Set up Docker Buildx, which provides the builder used by the build action below.
+      - uses: docker/setup-buildx-action@v3
+
+      # Build the image to catch Dockerfile/build errors, but do not publish it to a registry.
+      - name: Build image (no push)
+        uses: docker/build-push-action@v6
+        # These are inputs to docker/build-push-action.
+        with:
+          # Build context is the repository root; Docker can use files under this directory.
+          context: .
+          # Do not push/upload the built image anywhere.
+          push: false
+          # Assign a local tag to identify the image produced by this CI build.
+          tags: research-paper-rag-api:ci
+          # Restore previously saved GitHub Actions build cache, if available.
+          cache-from: type=gha
+          # Save the updated build cache for future workflow runs; mode=max caches all layers.
+          cache-to: type=gha,mode=max
