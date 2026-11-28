@@ -6,6 +6,8 @@ Examples:
     uv run python eval/evaluate.py --smoke-test
     uv run python eval/evaluate.py --ingest --chunker section-aware
     uv run python eval/evaluate.py --ingest --chunker both
+    uv run python eval/evaluate.py --ingest --chunker naive \
+        --json results.json --baseline eval/baseline.json
 """
 
 from __future__ import annotations
@@ -13,12 +15,18 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from baseline_gate import (
+    check_against_baseline,
+    load_baseline,
+    write_results_json,
+)
 from pydantic import BaseModel, Field
 
 from paper_qa.infrastructure.vectorstore import (
@@ -32,6 +40,8 @@ from paper_qa.ingestion.chunker import (
 )
 from paper_qa.ingestion.loader import load_pdf
 from paper_qa.retrieval.service import (
+    COMPARISON_RETRIEVAL_K,
+    QUESTION_RETRIEVAL_K,
     retrieve_for_comparison,
     retrieve_for_question,
 )
@@ -832,6 +842,23 @@ def parse_args() -> argparse.Namespace:
         ),
     )
 
+    parser.add_argument(
+        "--json",
+        type=Path,
+        metavar="PATH",
+        help="Also write the scores as JSON to PATH.",
+    )
+
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        metavar="PATH",
+        help=(
+            "Fail with exit code 1 if any metric falls "
+            "below this baseline file minus its tolerance."
+        ),
+    )
+
     return parser.parse_args()
 
 
@@ -884,6 +911,31 @@ def main() -> None:
         )
 
     print_results(results)
+
+    if args.json:
+        write_results_json(
+            args.json,
+            results,
+            metadata={
+                "question_k": QUESTION_RETRIEVAL_K,
+                "comparison_k": COMPARISON_RETRIEVAL_K,
+            },
+        )
+        print(f"\nWrote {args.json}")
+
+    if args.baseline:
+        failures = check_against_baseline(
+            results,
+            load_baseline(args.baseline),
+        )
+
+        if failures:
+            print("\n[FAIL] Retrieval regression against baseline:")
+            for failure in failures:
+                print(f"  - {failure}")
+            sys.exit(1)
+
+        print(f"\n[OK] All metrics within tolerance of {args.baseline}")
 
 
 if __name__ == "__main__":

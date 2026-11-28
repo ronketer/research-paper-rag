@@ -6,6 +6,8 @@ A local-first **Retrieval-Augmented Generation (RAG)** application for asking qu
 
 The project is designed as a production-style modular Python application rather than a notebook demo: it includes an installable `src/` package, dependency-injected application services, persistent vector storage, deterministic routing, reproducible retrieval evaluation, and automated tests.
 
+> **Deployment status:** the API is **not deployed**. The Docker image is built in CI and has been run locally; the [AWS EC2 section](#deploying-to-aws-ec2) lists documented steps that have not been carried out against a live instance.
+
 ## Highlights
 
 - **End-to-end RAG pipeline** — PDF ingestion → chunking → embeddings → ChromaDB retrieval → LLM generation
@@ -16,7 +18,7 @@ The project is designed as a production-style modular Python application rather 
 - **Read-only HTTP API** (FastAPI) with `POST /query` behind a shared-secret header and a dependency-free `GET /health`
 - **Containerized:** CPU-only image with the index and embedding model baked in, run by Docker Compose, built in CI on every push
 - **84 automated tests** across API, UI, application, ingestion, routing, retrieval, generation, and persistence
-- **Local-first by default** with Ollama, while supporting hosted LangChain chat-model providers through configuration
+- **Local-first by default:** local runs (UI, CLI, API from source) default to Ollama (`ollama:qwen3:4b`). The Docker image instead defaults to a hosted model (`openai:gpt-4.1-mini`), because the CPU-only instance it targets cannot run a local LLM at usable speed. Both are one `PAPER_QA_MODEL` setting.
 
 > **Measured result:** the naive chunking baseline achieved **0.299 source-page F1@K**, compared with **0.260** for the current section-aware implementation. The project keeps the weaker experiment instead of hiding it because the benchmark provides evidence for the next retrieval iteration.
 
@@ -74,10 +76,10 @@ flowchart TD
 
     GEN --> RET
     RET --> STORE
-    GEN --> LLM["Hosted LLM<br/>OpenAI via langchain-openai"]
+    GEN --> LLM["Chat model<br/>Ollama locally / OpenAI in the image"]
 ```
 
-### Deployment
+### Deployment (planned, not yet deployed)
 
 ```mermaid
 flowchart LR
@@ -237,7 +239,7 @@ See [`eval/results.md`](eval/results.md) for the committed benchmark output and 
 | Embeddings | `sentence-transformers/all-MiniLM-L6-v2` |
 | Vector store | ChromaDB |
 | LLM orchestration | LangChain / LCEL |
-| Default model runtime | Ollama |
+| Model runtime | Ollama (local default), OpenAI (Docker image default) |
 | HTTP API | FastAPI + uvicorn |
 | UI (local) | Gradio Blocks |
 | Container | Docker (multi-stage, CPU-only torch), Docker Compose |
@@ -334,11 +336,39 @@ Generation code should not decide how many candidates to retrieve or how the vec
 
 The current router uses paper-name detection and comparison keywords. It is fast, free, deterministic, and easy to test. LLM calls are reserved for answer generation where they provide more value.
 
-### Local-first model and storage
+### Local-first model and storage, hosted model in the image
 
-The default configuration uses Ollama and persistent ChromaDB so the complete pipeline can run locally without sending paper contents to a hosted model provider.
+Running from source defaults to Ollama and persistent ChromaDB, so the complete pipeline can run locally without sending paper contents to a hosted model provider.
 
-The generation layer remains provider-agnostic through LangChain's chat-model initialization, so a hosted provider can be configured without changing application logic.
+The Docker image sets `PAPER_QA_MODEL=openai:gpt-4.1-mini` instead. It targets a small CPU-only instance, which can serve MiniLM embeddings but cannot run a local LLM at usable latency. The generation layer stays provider-agnostic through LangChain's chat-model initialization, so switching is configuration only.
+
+### API refuses to start without its key; 503 versus 401
+
+The FastAPI lifespan hook raises if `PAPER_QA_API_KEY` is unset or empty, so a misconfigured deployment fails at startup instead of serving an open `/query`. The per-request check keeps a second guard: if the key is missing at request time it returns `503` (a server configuration problem), while a missing or wrong client key returns `401` (a client problem). Keeping them distinct means a client is never told to fix a key when the server is at fault.
+
+### Constant-time key comparison
+
+The `X-API-Key` header is compared with `secrets.compare_digest`, so response timing does not reveal how many leading characters of a guess were correct.
+
+### Generic 502 on query failures
+
+Any exception from routing, retrieval or the model provider is logged server-side with its traceback and returned as a fixed `502` message. Provider error text can include account details or request internals, so it never reaches the client.
+
+### Warm-up in the lifespan hook
+
+Startup loads the embedding model and opens Chroma before the server accepts traffic. This removes a slow first request and avoids two concurrent first requests both initializing the unlocked lazy singletons in `vectorstore.py`.
+
+### Index baked into the image
+
+The builder stage runs `paper_qa.ingest` over `papers/` with the naive chunker (the benchmark winner) and downloads the embedding model into the image. At runtime the Hub is forced offline and the API is read-only, so there is no ingest endpoint, no volume and no startup dependency on Hugging Face. The trade-off is that changing the corpus means rebuilding the image.
+
+### A single uvicorn worker
+
+Each uvicorn worker is a separate process with its own copy of the embedding model, so extra workers multiply memory on a small instance. The `/query` handler is synchronous, so FastAPI runs it in its thread pool and blocking embedding and LLM calls do not stall the event loop.
+
+### `/health` never touches Chroma
+
+`GET /health` returns a constant without calling Chroma, the embedding model or the LLM. It reports process liveness for the Docker `HEALTHCHECK`, so a slow or failing model provider does not mark the container unhealthy. Readiness of Chroma and the model is established once by the warm-up instead.
 
 ### Measure experiments instead of assuming they help
 
@@ -480,7 +510,7 @@ Measured locally: image about 2.7 GB, about 470 MiB RAM after warm-up, ready in 
 
 ## Deploying to AWS EC2
 
-Notes for a single small instance. These steps are documented, not automated.
+Notes for a single small instance. These are documented steps only: they are not automated, and the API has not been deployed with them yet.
 
 1. **Instance:** 2 GB RAM or more (for example `t3.small`), 20 GB or more of disk, a recent Amazon Linux or Ubuntu image.
 2. **Security group:** allow SSH (22) from your IP only, and the API port (8000, or 80/443 behind a reverse proxy).

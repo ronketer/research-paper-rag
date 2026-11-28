@@ -50,11 +50,38 @@ also perfect because these are deterministic provenance checks: the runner emits
 a citation manifest directly from retrieved page metadata. They do not measure
 answer correctness or semantic quality.
 
+## Re-run on 2026-11-28 and CI baseline
+
+Re-running the naive strategy on 2026-11-28 with the current lockfile:
+
+```bash
+uv run python eval/evaluate.py --ingest --chunker naive
+```
+
+| Metric | 2026-08-01 (above) | 2026-11-28 |
+|---|---:|---:|
+| Source-page Hit@K | 0.700 | 0.700 |
+| Source-page Recall@K | 0.517 | 0.517 |
+| Source-page Precision@K | 0.223 | 0.222 |
+| Source-page F1@K | 0.299 | 0.298 |
+
+Chunk counts were identical (73 / 93 / 65) and two consecutive runs gave the same
+unrounded scores, so the run is deterministic on one machine. The 0.001 drift in
+precision and F1 is not rounding (unrounded F1 is 0.2979). It most likely comes
+from small changes in embeddings or library versions since August, which moved
+one question's set of distinct retrieved pages. The table above is kept as
+originally recorded. `eval/baseline.json` uses the 2026-11-28 values, and the
+`retrieval-benchmark` CI job fails if any metric drops more than 0.01 below them.
+
 ## Reproduce
 
 ```bash
 # Full benchmark:
 uv run python eval/evaluate.py --ingest --chunker both
+
+# Regression gate used by CI (exit code 1 on regression):
+uv run python eval/evaluate.py --ingest --chunker naive \
+    --json benchmark-results.json --baseline eval/baseline.json
 
 # Metric-arithmetic smoke test:
 uv run python eval/evaluate.py --smoke-test
