@@ -1,0 +1,22 @@
+services:
+  api:
+    build: . # Build the image using the Dockerfile in this directory.
+    image: research-paper-rag-api:latest # Name and tag assigned to the built image.
+    ports:
+      # Map host port 8000 to container port 8000. A reverse proxy sits in front
+      # of the app, forwards incoming requests to it, and can handle HTTPS.
+      - "8000:8000"
+    # Load runtime settings from .env; these are not baked into (included in)
+    # the image. Configure PAPER_QA_API_KEY, OPENAI_API_KEY and optionally
+    # PAPER_QA_MODEL here.
+    env_file:
+      - path: .env
+        # Allow Compose configuration in CI when .env is absent. The API still
+        # refuses to start if PAPER_QA_API_KEY is missing.
+        required: false
+    # Restart after failures or host reboot, unless manually stopped.
+    restart: unless-stopped
+    # The index is baked into the image and read-only in use, so no volume is
+    # needed. The healthcheck comes from the Dockerfile.
+
+    

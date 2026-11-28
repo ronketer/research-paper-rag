@@ -2,7 +2,8 @@
 
 !pyproject.toml
 !uv.lock
-!README.md  # in pyproject.toml reference to README.md is made, so it should be included in the docker image
+# pyproject.toml references README.md, so include it in the build context.
+!README.md
 !src/
 !papers/
 
